@@ -41,3 +41,15 @@ File implementasi: [`staff_local_db.dart`](file:///c:/StafKasirtoko/lib/data/loc
   - `local_held_orders` & `local_held_order_items` (draft sementara sebelum checkout).
   - `pending_checkout_intents` (pelacakan `idempotency_key` untuk rekonsiliasi otomatis pasca koneksi putus).
   - `recent_receipt_cache` (dibatasi kueri SQL `LIMIT 30` terbaru hasil konfirmasi Admin).
+
+
+### 1.5. Pembaruan Non-Destruktif v7 -> v8 (`kasirtoko.db`)
+- **v7 (Arsitektur Operasional):** `users.max_active_sessions`, metadata `terminal_sessions` + index `idx_terminal_sessions_cashier_active`, tabel `session_policies`, `server_network_endpoints`, `backup_jobs`, `backup_artifacts`, dan `store_settings.server_id`.
+- **v8 (Promo Otomatis & Audit Mutasi Bonus):**
+  - `promos`: `promo_code`, `target_category`, `start_time`, `end_time`, `usage_quota`, `used_count`, `priority`, `is_auto_apply`, `is_stackable`.
+  - `transaction_items`: `is_promo_bonus`, `promo_id`, `promo_name`.
+  - `transactions`: `promo_snapshot_json`, `promo_free_value`.
+  - Tabel baru `promo_usages` (index `idx_promo_usages_trx`, `idx_promo_usages_promo_date`) + jenis mutasi `MovementTypes.promoOut` (`promo_out`) untuk audit pengeluaran barang promo gratis dan pemulihan penuh saat void/retur.
+
+### 2.1. Pembaruan Non-Destruktif v1 -> v2 (`staff_terminal.db`)
+- Menambahkan kolom aturan promo terstruktur pada `cached_promos`, kolom `promo_opt_out` pada `active_cart`, dan kolom `category` pada `active_cart_items` tetap tanpa `cost_price` atau tabel transaksi pusat.

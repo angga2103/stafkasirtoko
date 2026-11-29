@@ -35,8 +35,10 @@ class ConnectionAndReceiptsScreen extends StatelessWidget {
         ],
       ),
     );
+    final reasonText = reasonCtrl.text;
+    Future.delayed(const Duration(milliseconds: 350), reasonCtrl.dispose);
     if (ok != true || !context.mounted) return;
-    final res = await ctrl.requestManualDrawerOpen(reasonCtrl.text);
+    final res = await ctrl.requestManualDrawerOpen(reasonText);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -98,11 +100,17 @@ class ConnectionAndReceiptsScreen extends StatelessWidget {
         ],
       ),
     );
+    final hostText = hostCtrl.text.trim();
+    final portVal = int.tryParse(portCtrl.text.trim()) ?? 8443;
+    Future.delayed(const Duration(milliseconds: 350), () {
+      hostCtrl.dispose();
+      portCtrl.dispose();
+    });
 
     if (ok != true || !context.mounted) return;
     final success = await ctrl.updateServerEndpointManually(
-      host: hostCtrl.text.trim(),
-      port: int.tryParse(portCtrl.text.trim()) ?? 8443,
+      host: hostText,
+      port: portVal,
     );
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -170,6 +178,28 @@ class ConnectionAndReceiptsScreen extends StatelessWidget {
                             icon: const Icon(Icons.sync_rounded, size: 18),
                             label: const Text('Rekoneksi & Failover Otomatis'),
                           ),
+                          if (ctrl.activeNetworkMode == 'backup_hotspot' &&
+                              creds != null &&
+                              creds.primaryServerUrl.isNotEmpty)
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final ok = await ctrl.tryFailbackToPrimaryRouter();
+                                if (!context.mounted) return;
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? 'Berhasil kembali terhubung ke Router Utama (${ctrl.credentials?.serverUrl}).'
+                                          : 'Router Utama belum dapat dijangkau. Tetap berjalan aman di Hotspot Cadangan.',
+                                    ),
+                                    backgroundColor: ok ? AppTheme.success : AppTheme.accentOrange,
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                              label: const Text('Uji Kembali ke Router Utama'),
+                            ),
                           OutlinedButton.icon(
                             onPressed: creds != null && creds.isPaired
                                 ? () => _showSwitchEndpointDialog(context, ctrl)

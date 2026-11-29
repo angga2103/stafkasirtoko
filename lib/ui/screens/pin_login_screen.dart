@@ -209,10 +209,26 @@ class _PinLoginScreenState extends State<PinLoginScreen> {
                       DropdownButtonFormField<int>(
                         initialValue: _selected?.id,
                         isExpanded: true,
+                        isDense: false,
+                        itemHeight: null,
                         decoration: const InputDecoration(
                           labelText: 'Pilih Akun Kasir',
                           border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         ),
+                        selectedItemBuilder: (_) => _cashiers
+                            .map(
+                              (c) => Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: Text(
+                                  '${c.name} (${c.roleLabel.isNotEmpty ? c.roleLabel : c.role})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                ),
+                              ),
+                            )
+                            .toList(),
                         items: _cashiers
                             .map((c) => DropdownMenuItem<int>(
                                   value: c.id,

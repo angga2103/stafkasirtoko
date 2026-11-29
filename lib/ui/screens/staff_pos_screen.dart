@@ -1580,8 +1580,26 @@ class _StaffCartPane extends StatelessWidget {
                     children: [
                       ListTile(
                         dense: true,
+                        leading: const Icon(Icons.auto_awesome_rounded, color: AppTheme.primaryGreen),
+                        title: const Text('Otomatis (Semua Promo Aktif)'),
+                        subtitle: Text(
+                          ctrl.appliedPromos.isNotEmpty
+                              ? 'Aktif: ${ctrl.appliedPromoLabel}'
+                              : 'Otomatis menerapkan promo memenuhi syarat',
+                        ),
+                        trailing: !ctrl.promoOptOut && ctrl.selectedPromo == null
+                            ? const Icon(Icons.check_rounded, color: AppTheme.primaryGreen)
+                            : null,
+                        onTap: () async {
+                          await ctrl.useAutoPromo();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                      ),
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.block_rounded, color: AppTheme.textMuted),
                         title: const Text('Tanpa Promo'),
-                        trailing: ctrl.selectedPromo == null
+                        trailing: ctrl.promoOptOut
                             ? const Icon(Icons.check_rounded, color: AppTheme.primaryGreen)
                             : null,
                         onTap: () async {
@@ -1600,7 +1618,9 @@ class _StaffCartPane extends StatelessWidget {
                             dense: true,
                             leading: const Icon(Icons.local_offer_rounded, color: AppTheme.accentOrange),
                             title: Text(p.name),
-                            subtitle: Text(p.promoType),
+                            subtitle: Text(
+                              '${p.promoType}${p.isAutoApply ? ' • Auto' : ' • Manual'}${p.isStackable ? ' • Stackable' : ''}',
+                            ),
                             trailing: ctrl.selectedPromo?.id == p.id
                                 ? const Icon(Icons.check_rounded, color: AppTheme.primaryGreen)
                                 : null,
@@ -1782,12 +1802,21 @@ class _StaffCartPane extends StatelessWidget {
                   onPressed: () => _showPromoPicker(context, ctrl),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    backgroundColor: ctrl.selectedPromo != null ? AppTheme.primaryGreenSoft : Colors.white,
+                    backgroundColor: (ctrl.appliedPromos.isNotEmpty || ctrl.selectedPromo != null)
+                        ? AppTheme.primaryGreenSoft
+                        : Colors.white,
                     side: BorderSide(
-                      color: ctrl.selectedPromo != null ? AppTheme.primaryGreen : AppTheme.borderLight,
+                      color: (ctrl.appliedPromos.isNotEmpty || ctrl.selectedPromo != null)
+                          ? AppTheme.primaryGreen
+                          : AppTheme.borderLight,
                     ),
                   ),
-                  child: const Text('Promo', style: TextStyle(fontSize: 12)),
+                  child: Text(
+                    ctrl.appliedPromos.isNotEmpty
+                        ? 'Promo (${ctrl.appliedPromos.length})'
+                        : 'Promo',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
                 const SizedBox(width: 6),
                 OutlinedButton(
@@ -1821,10 +1850,79 @@ class _StaffCartPane extends StatelessWidget {
                 : ListView.separated(
                     controller: scrollController,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    itemCount: ctrl.cartItems.length,
+                    itemCount: ctrl.displayCartItems.length,
                     separatorBuilder: (_, _) => const Divider(height: 12),
                     itemBuilder: (_, idx) {
-                      final item = ctrl.cartItems[idx];
+                      final item = ctrl.displayCartItems[idx];
+                      if (item.isPromoBonus) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: AppTheme.primaryGreenSoft.withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppTheme.primaryGreen.withValues(alpha: 0.3)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: AppTheme.primaryGreen,
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: const Text(
+                                            'GRATIS PROMO',
+                                            style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                        Text(
+                                          item.productName,
+                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '${CurrencyHelper.formatNumber(item.qty)} ${item.unitName} • ${item.promoName.isNotEmpty ? item.promoName : 'Bonus Promo'} (Otomatis)',
+                                      style: const TextStyle(fontSize: 11.5, color: AppTheme.primaryGreen, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  const Text(
+                                    'Rp 0',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.primaryGreen),
+                                  ),
+                                  if (item.grossValue > 0)
+                                    Text(
+                                      CurrencyHelper.format(item.grossValue),
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        color: AppTheme.textMuted,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                      final paidIdx = ctrl.cartItems.indexWhere((e) => identical(e, item));
+                      final effectiveIdx = paidIdx >= 0 ? paidIdx : idx;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -1853,7 +1951,7 @@ class _StaffCartPane extends StatelessWidget {
                                 tooltip: 'Hapus Item',
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(),
-                                onPressed: () => ctrl.updateCartItemQty(idx, 0),
+                                onPressed: () => ctrl.updateCartItemQty(effectiveIdx, 0),
                                 icon: const Icon(Icons.delete_outline_rounded, size: 19, color: AppTheme.accentRed),
                               ),
                             ],
@@ -1874,7 +1972,7 @@ class _StaffCartPane extends StatelessWidget {
                                   children: [
                                     InkWell(
                                       borderRadius: const BorderRadius.horizontal(left: Radius.circular(7)),
-                                      onTap: () => ctrl.updateCartItemQty(idx, item.qty - 1),
+                                      onTap: () => ctrl.updateCartItemQty(effectiveIdx, item.qty - 1),
                                       child: const SizedBox(
                                         width: 30,
                                         height: 30,
@@ -1903,7 +2001,7 @@ class _StaffCartPane extends StatelessWidget {
                                             onMessage(res.message!, isError: true);
                                           }
                                         } else {
-                                          await ctrl.updateCartItemQty(idx, item.qty + 1);
+                                          await ctrl.updateCartItemQty(effectiveIdx, item.qty + 1);
                                         }
                                       },
                                       child: const SizedBox(
@@ -1944,10 +2042,38 @@ class _StaffCartPane extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _totalRow('Subtotal', CurrencyHelper.format(ctrl.subtotal)),
-                  if (ctrl.discountTotal > 0)
+                  if (ctrl.appliedPromos.isNotEmpty)
+                    ...ctrl.appliedPromos.expand((ap) {
+                      final rows = <Widget>[];
+                      if (ap.discountAmount > 0) {
+                        final pctNote = ap.percentageApplied > 0
+                            ? ' (${ap.percentageApplied == ap.percentageApplied.truncateToDouble() ? ap.percentageApplied.toInt() : ap.percentageApplied.toStringAsFixed(1)}%)'
+                            : '';
+                        rows.add(_totalRow(
+                          'Promo: ${ap.promo.name}$pctNote',
+                          '-${CurrencyHelper.format(ap.discountAmount)}',
+                          color: Colors.pink,
+                        ));
+                      }
+                      if (ap.freeItemsQty > 0) {
+                        rows.add(_totalRow(
+                          'Bonus (${ap.promo.name})',
+                          '+${CurrencyHelper.formatNumber(ap.freeItemsQty)} Gratis (Rp 0)',
+                          color: AppTheme.primaryGreen,
+                        ));
+                      }
+                      return rows;
+                    })
+                  else if (ctrl.promoDiscount > 0)
                     _totalRow(
-                      ctrl.selectedPromo != null ? 'Diskon (${ctrl.selectedPromo!.name})' : 'Diskon',
-                      '-${CurrencyHelper.format(ctrl.discountTotal)}',
+                      ctrl.selectedPromo != null ? 'Promo (${ctrl.selectedPromo!.name})' : 'Diskon Promo',
+                      '-${CurrencyHelper.format(ctrl.promoDiscount)}',
+                      color: Colors.pink,
+                    ),
+                  if (ctrl.manualDiscount > 0)
+                    _totalRow(
+                      'Diskon Manual',
+                      '-${CurrencyHelper.format(ctrl.manualDiscount)}',
                       color: Colors.pink,
                     ),
                   if (ctrl.taxAmount > 0)

@@ -176,6 +176,7 @@ class InMemoryStaffLocalDb implements StaffLocalDb {
     String customerName,
     String customerPhone,
     int? selectedPromoId,
+    bool promoOptOut,
     double manualDiscount,
     String note,
   })? _cart;
@@ -292,6 +293,7 @@ class InMemoryStaffLocalDb implements StaffLocalDb {
     required String customerName,
     String customerPhone = '',
     int? selectedPromoId,
+    bool promoOptOut = false,
     double manualDiscount = 0.0,
     String note = '',
   }) async {
@@ -301,6 +303,7 @@ class InMemoryStaffLocalDb implements StaffLocalDb {
       customerName: customerName,
       customerPhone: customerPhone,
       selectedPromoId: selectedPromoId,
+      promoOptOut: promoOptOut,
       manualDiscount: manualDiscount,
       note: note,
     );
@@ -313,6 +316,7 @@ class InMemoryStaffLocalDb implements StaffLocalDb {
     String customerName,
     String customerPhone,
     int? selectedPromoId,
+    bool promoOptOut,
     double manualDiscount,
     String note,
   })?> loadActiveCart() async => _cart;

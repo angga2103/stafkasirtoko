@@ -36,3 +36,8 @@ Aplikasi **KasirToko Staff** (`com.kasirtoko.app.stafkasirtoko`) adalah **termin
 ## 6. Struk, Cetak Ulang & Buka Laci Manual
 - Ketuk **Cetak Ulang** pada `StaffReceiptDialog` atau buka **Status Koneksi & 30 Struk Terbaru**. Permintaan cetak ulang ke Admin **tidak pernah** membuka laci kasir.
 - Tombol **Buka Laci Manual** hanya muncul bila Admin mengaktifkan `allow_manual_open_drawer` untuk terminal tersebut **DAN** akun kasir memiliki izin `open_cash_drawer`. Kasir wajib mengisi alasan audit.
+
+
+## 7. Promo Otomatis & Auto-Failback Router
+- **Promo Otomatis di Keranjang:** `StaffPromoEngine` langsung mempratinjau diskon %, potongan nominal, dan bonus **Beli X Gratis Y** secara real-time saat kasir menambah/mengurangi qty, serta menyediakan pilihan **Otomatis** vs **Tanpa Promo** (`promo_opt_out`) yang divalidasi otoritatif oleh Server Admin saat checkout.
+- **Auto-Failback ke Router Utama:** Bila Staff berpindah sementara ke **Hotspot Cadangan**, controller menguji konektivitas ke **Router Utama** setiap 20 detik (atau lewat tombol manual **Uji Kembali ke Router Utama**) dengan validasi ketat SHA-256 TLS + `server_id` dan kembali otomatis tanpa memutus sesi maupun keranjang.

@@ -92,7 +92,16 @@ class _StaffReceiptDialogState extends State<StaffReceiptDialog> {
           const Icon(Icons.receipt_long_rounded, color: AppTheme.primaryGreen),
           const SizedBox(width: 8),
           Expanded(
-            child: Text('Struk ${r.invoiceNumber}', style: const TextStyle(fontSize: 16)),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'NO: ${r.invoiceNumber}',
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+            ),
           ),
         ],
       ),
@@ -107,28 +116,73 @@ class _StaffReceiptDialogState extends State<StaffReceiptDialog> {
               if (ctrl.storeAddress.isNotEmpty)
                 Text(ctrl.storeAddress, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted)),
               const Divider(height: 18),
-              Text('Nota    : ${r.invoiceNumber}', style: const TextStyle(fontSize: 12)),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'NO: ${r.invoiceNumber}',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
               Text('Kasir   : ${r.cashierName} (${r.terminalId})', style: const TextStyle(fontSize: 12)),
               Text('Pelanggan: ${r.customerName}', style: const TextStyle(fontSize: 12)),
               Text('Metode  : ${r.paymentMethod.toUpperCase()}', style: const TextStyle(fontSize: 12)),
               const Divider(height: 16),
-              ...r.items.map((it) => Padding(
+              ...r.items.map((it) {
+                if (it.isPromoBonus) {
+                  return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Row(
                       children: [
                         Expanded(
                           child: Text(
-                            '${it.productName} (${CurrencyHelper.formatNumber(it.qty)} ${it.unitName})',
-                            style: const TextStyle(fontSize: 12),
+                            '[GRATIS PROMO] ${it.productName} (${CurrencyHelper.formatNumber(it.qty)} ${it.unitName})',
+                            style: const TextStyle(fontSize: 12, color: AppTheme.primaryGreen, fontWeight: FontWeight.w600),
                           ),
                         ),
-                        Text(CurrencyHelper.format(it.subtotal), style: const TextStyle(fontSize: 12)),
+                        const Text(
+                          'Rp 0',
+                          style: TextStyle(fontSize: 12, color: AppTheme.primaryGreen, fontWeight: FontWeight.bold),
+                        ),
                       ],
                     ),
-                  )),
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${it.productName} (${CurrencyHelper.formatNumber(it.qty)} ${it.unitName})',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      Text(CurrencyHelper.format(it.subtotal), style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                );
+              }),
               const Divider(height: 16),
               _kv('Subtotal', CurrencyHelper.format(r.subtotal)),
-              if (r.discountTotal > 0) _kv('Diskon', '- ${CurrencyHelper.format(r.discountTotal)}'),
+              if (r.promoSnapshots.isNotEmpty)
+                ...r.promoSnapshots.map((s) {
+                  final pName = (s['promo_name'] ?? 'Promo').toString();
+                  final disc = (s['discount_amount'] as num?)?.toDouble() ?? 0.0;
+                  final fQty = (s['free_items_qty'] as num?)?.toDouble() ?? 0.0;
+                  return _kv(
+                    'Promo ($pName)',
+                    disc > 0
+                        ? '- ${CurrencyHelper.format(disc)}'
+                        : '+${CurrencyHelper.formatNumber(fQty)} Gratis (Rp 0)',
+                  );
+                })
+              else if (r.discountTotal > 0)
+                _kv(r.promoName.isNotEmpty ? 'Promo (${r.promoName})' : 'Diskon', '- ${CurrencyHelper.format(r.discountTotal)}'),
+              if (r.promoFreeValue > 0 && r.promoSnapshots.isEmpty)
+                _kv('Nilai Bonus Promo', CurrencyHelper.format(r.promoFreeValue)),
               if (r.taxAmount > 0) _kv('Pajak', CurrencyHelper.format(r.taxAmount)),
               _kv('TOTAL', CurrencyHelper.format(r.grandTotal), bold: true),
               if (r.creditUsed > 0) _kv('Saldo Kredit', '- ${CurrencyHelper.format(r.creditUsed)}'),

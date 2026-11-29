@@ -231,10 +231,26 @@ class _StaffShiftScreenState extends State<StaffShiftScreen> {
             DropdownButtonFormField<int>(
               initialValue: _selectedRegId ?? authorizedRegs.first.id,
               isExpanded: true,
+              isDense: false,
+              itemHeight: null,
               decoration: const InputDecoration(
                 labelText: 'Laci Kas yang Ditugaskan',
                 border: OutlineInputBorder(),
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               ),
+              selectedItemBuilder: (_) => authorizedRegs
+                  .map(
+                    (r) => Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        '${r.registerCode} — ${r.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        softWrap: false,
+                      ),
+                    ),
+                  )
+                  .toList(),
               items: authorizedRegs
                   .map((r) => DropdownMenuItem<int>(
                         value: r.id,

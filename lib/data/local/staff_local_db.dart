@@ -14,7 +14,7 @@ import '../models/staff_models.dart';
 /// - Stores ONLY read-only product/promo/customer cache, persistent active cart,
 ///   local held drafts, in-flight idempotency intents, and <= 30 confirmed receipt previews.
 class StaffLocalDb {
-  static const int dbVersion = 1;
+  static const int dbVersion = 2;
   static final StaffLocalDb instance = StaffLocalDb._init();
 
   Database? _db;
@@ -30,6 +30,7 @@ class StaffLocalDb {
       version: dbVersion,
       onConfigure: _onConfigure,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _db!;
   }
@@ -57,6 +58,7 @@ class StaffLocalDb {
       version: dbVersion,
       onConfigure: _onConfigure,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _db!;
   }
@@ -142,6 +144,7 @@ class StaffLocalDb {
     await db.execute('''
       CREATE TABLE cached_promos (
         id INTEGER PRIMARY KEY,
+        promo_code TEXT NOT NULL DEFAULT '',
         name TEXT NOT NULL,
         promo_type TEXT NOT NULL,
         min_purchase REAL NOT NULL DEFAULT 0.0,
@@ -149,8 +152,17 @@ class StaffLocalDb {
         buy_qty INTEGER,
         get_qty INTEGER,
         target_product_id INTEGER,
+        target_product_name TEXT,
+        target_category TEXT NOT NULL DEFAULT '',
         start_date TEXT NOT NULL,
         end_date TEXT NOT NULL,
+        start_time TEXT NOT NULL DEFAULT '',
+        end_time TEXT NOT NULL DEFAULT '',
+        usage_quota INTEGER,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        priority INTEGER NOT NULL DEFAULT 10,
+        is_auto_apply INTEGER NOT NULL DEFAULT 1,
+        is_stackable INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1
       )
     ''');
@@ -173,6 +185,7 @@ class StaffLocalDb {
         customer_name TEXT NOT NULL DEFAULT 'Pelanggan Umum',
         customer_phone TEXT NOT NULL DEFAULT '',
         selected_promo_id INTEGER,
+        promo_opt_out INTEGER NOT NULL DEFAULT 0,
         manual_discount REAL NOT NULL DEFAULT 0.0,
         note TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
@@ -185,6 +198,7 @@ class StaffLocalDb {
         product_id INTEGER NOT NULL,
         product_code TEXT NOT NULL,
         product_name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
         unit_name TEXT NOT NULL,
         conversion_factor REAL NOT NULL DEFAULT 1.0,
         qty REAL NOT NULL,
@@ -244,6 +258,31 @@ class StaffLocalDb {
 
     await db.execute('CREATE INDEX idx_cached_products_barcode ON cached_products (barcode)');
     await db.execute('CREATE INDEX idx_cached_units_barcode ON cached_product_units (barcode)');
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _addColIfMissing(db, 'cached_promos', 'promo_code', "TEXT NOT NULL DEFAULT ''");
+      await _addColIfMissing(db, 'cached_promos', 'target_product_name', 'TEXT');
+      await _addColIfMissing(db, 'cached_promos', 'target_category', "TEXT NOT NULL DEFAULT ''");
+      await _addColIfMissing(db, 'cached_promos', 'start_time', "TEXT NOT NULL DEFAULT ''");
+      await _addColIfMissing(db, 'cached_promos', 'end_time', "TEXT NOT NULL DEFAULT ''");
+      await _addColIfMissing(db, 'cached_promos', 'usage_quota', 'INTEGER');
+      await _addColIfMissing(db, 'cached_promos', 'used_count', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColIfMissing(db, 'cached_promos', 'priority', 'INTEGER NOT NULL DEFAULT 10');
+      await _addColIfMissing(db, 'cached_promos', 'is_auto_apply', 'INTEGER NOT NULL DEFAULT 1');
+      await _addColIfMissing(db, 'cached_promos', 'is_stackable', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColIfMissing(db, 'active_cart', 'promo_opt_out', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColIfMissing(db, 'active_cart_items', 'category', "TEXT NOT NULL DEFAULT ''");
+    }
+  }
+
+  Future<void> _addColIfMissing(Database db, String table, String column, String colDef) async {
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final exists = info.any((r) => (r['name'] ?? '').toString() == column);
+    if (!exists) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $colDef');
+    }
   }
 
   // ==================== PROFILE & SYNC METADATA ====================
@@ -462,6 +501,7 @@ class StaffLocalDb {
     required String customerName,
     String customerPhone = '',
     int? selectedPromoId,
+    bool promoOptOut = false,
     double manualDiscount = 0.0,
     String note = '',
   }) async {
@@ -475,6 +515,7 @@ class StaffLocalDb {
           'customer_name': customerName,
           'customer_phone': customerPhone,
           'selected_promo_id': selectedPromoId,
+          'promo_opt_out': promoOptOut ? 1 : 0,
           'manual_discount': manualDiscount,
           'note': note,
           'updated_at': DateTime.now().toIso8601String(),
@@ -482,11 +523,12 @@ class StaffLocalDb {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
       await txn.delete('active_cart_items');
-      for (final it in items) {
+      for (final it in items.where((i) => !i.isPromoBonus)) {
         await txn.insert('active_cart_items', {
           'product_id': it.productId,
           'product_code': it.productCode,
           'product_name': it.productName,
+          'category': it.category,
           'unit_name': it.unitName,
           'conversion_factor': it.conversionFactor,
           'qty': it.qty,
@@ -504,6 +546,7 @@ class StaffLocalDb {
     String customerName,
     String customerPhone,
     int? selectedPromoId,
+    bool promoOptOut,
     double manualDiscount,
     String note,
   })?> loadActiveCart() async {
@@ -518,6 +561,7 @@ class StaffLocalDb {
                 productId: (r['product_id'] as num).toInt(),
                 productCode: (r['product_code'] ?? '').toString(),
                 productName: (r['product_name'] ?? '').toString(),
+                category: (r['category'] ?? '').toString(),
                 unitName: (r['unit_name'] ?? 'Pcs').toString(),
                 conversionFactor: (r['conversion_factor'] as num?)?.toDouble() ?? 1.0,
                 qty: (r['qty'] as num).toDouble(),
@@ -530,6 +574,7 @@ class StaffLocalDb {
       customerName: (h['customer_name'] ?? 'Pelanggan Umum').toString(),
       customerPhone: (h['customer_phone'] ?? '').toString(),
       selectedPromoId: (h['selected_promo_id'] as num?)?.toInt(),
+      promoOptOut: (h['promo_opt_out'] ?? 0) == 1,
       manualDiscount: (h['manual_discount'] as num?)?.toDouble() ?? 0.0,
       note: (h['note'] ?? '').toString(),
     );

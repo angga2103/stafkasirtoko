@@ -203,6 +203,37 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                               color: AppTheme.primaryGreen,
                             ),
                           ),
+                          if (ctrl.discountTotal > 0 || ctrl.appliedPromos.isNotEmpty || ctrl.taxAmount > 0) ...[
+                            const Divider(height: 12),
+                            _summaryRow('Subtotal', CurrencyHelper.format(ctrl.subtotal)),
+                            for (final ap in ctrl.appliedPromos) ...[
+                              if (ap.discountAmount > 0)
+                                _summaryRow(
+                                  ap.percentageApplied > 0
+                                      ? 'Promo: ${ap.promo.name} (${ap.percentageApplied.toStringAsFixed(0)}%)'
+                                      : 'Promo: ${ap.promo.name}',
+                                  '-${CurrencyHelper.format(ap.discountAmount)}',
+                                  color: Colors.pink,
+                                ),
+                              if (ap.freeItemsQty > 0)
+                                _summaryRow(
+                                  'Bonus (${ap.promo.name})',
+                                  '+${CurrencyHelper.formatNumber(ap.freeItemsQty)} Gratis (Rp 0)',
+                                  color: AppTheme.primaryGreen,
+                                ),
+                            ],
+                            if (ctrl.manualDiscount > 0)
+                              _summaryRow(
+                                'Diskon Manual',
+                                '-${CurrencyHelper.format(ctrl.manualDiscount)}',
+                                color: Colors.pink,
+                              ),
+                            if (ctrl.taxAmount > 0)
+                              _summaryRow(
+                                'Pajak (${ctrl.taxRate.toStringAsFixed(0)}%)',
+                                CurrencyHelper.format(ctrl.taxAmount),
+                              ),
+                          ],
                           if (ctrl.creditUsed > 0) ...[
                             const Divider(height: 14),
                             Row(
@@ -264,10 +295,30 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                           ? ctrl.customerId
                           : null,
                       isExpanded: true,
-                      decoration: AppTheme.denseInputDecoration(
+                      isDense: false,
+                      itemHeight: null,
+                      decoration: const InputDecoration(
+                        labelText: 'Pelanggan',
                         hintText: 'Pelanggan Umum',
-                        prefixIcon: Icons.person_outline_rounded,
-                      ).copyWith(labelText: 'Pelanggan'),
+                        prefixIcon: Icon(Icons.person_outline_rounded, size: 19),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                      selectedItemBuilder: (_) {
+                        final labels = [
+                          'Pelanggan Umum (Walk-in)',
+                          ...registeredCustomers.map(
+                            (StaffCustomer c) => c.phone.isNotEmpty ? '${c.name} (${c.phone})' : c.name,
+                          ),
+                        ];
+                        return labels
+                            .map(
+                              (l) => Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: Text(l, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false),
+                              ),
+                            )
+                            .toList();
+                      },
                       items: [
                         const DropdownMenuItem<int?>(
                           value: null,
@@ -724,4 +775,26 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
       ),
     );
   }
+
+  Widget _summaryRow(String label, String val, {Color? color}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1.5),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: color ?? AppTheme.textSecondary),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              val,
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: color ?? AppTheme.textDark),
+            ),
+          ],
+        ),
+      );
 }

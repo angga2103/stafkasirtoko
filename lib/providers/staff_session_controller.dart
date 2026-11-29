@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/network/lan_discovery_client.dart';
 import '../../core/network/lan_http_client.dart';
 import '../../core/network/lan_ws_client.dart';
+import '../../core/promo/staff_promo_engine.dart';
 import '../../core/security/request_signer.dart';
 import '../../core/security/secure_credential_store.dart';
 import '../../core/utils/format_and_scan_helpers.dart';
@@ -89,10 +90,13 @@ class StaffSessionController extends ChangeNotifier {
   String _customerName = 'Pelanggan Umum';
   String _customerPhone = '';
   StaffPromo? _selectedPromo;
+  bool _promoOptOut = false;
+  StaffPromoEvaluationResult _promoEvaluation = StaffPromoEvaluationResult.empty;
   double _manualDiscount = 0.0;
   String _paymentMethod = 'tunai';
   double _creditUsed = 0.0;
   double _amountPaid = 0.0;
+  Timer? _failbackTimer;
 
   bool _wsConnected = false;
   bool _adminReachable = false;
@@ -142,6 +146,9 @@ class StaffSessionController extends ChangeNotifier {
   List<StaffPromo> get promos => _promos;
   List<StaffCustomer> get customers => _customers;
   List<StaffCartItem> get cartItems => _cartItems;
+  List<StaffCartItem> get bonusCartItems => _promoEvaluation.bonusItems;
+  List<StaffCartItem> get displayCartItems => [..._cartItems, ..._promoEvaluation.bonusItems];
+  List<StaffAppliedPromoDetail> get appliedPromos => _promoEvaluation.appliedPromos;
   List<StaffHeldOrder> get heldOrders => _heldOrders;
   List<StaffReceipt> get recentReceipts => _recentReceipts;
 
@@ -163,6 +170,9 @@ class StaffSessionController extends ChangeNotifier {
   String get customerName => _customerName;
   String get customerPhone => _customerPhone;
   StaffPromo? get selectedPromo => _selectedPromo;
+  bool get promoOptOut => _promoOptOut;
+  double get promoFreeValue => _promoEvaluation.totalFreeGoodsValue;
+  String get appliedPromoLabel => _promoEvaluation.primaryPromoName;
   double get manualDiscount => _manualDiscount;
   String get paymentMethod => _paymentMethod;
   double get creditUsed => _creditUsed;
@@ -219,31 +229,24 @@ class StaffSessionController extends ChangeNotifier {
 
   double get subtotal => _cartItems.fold(0.0, (s, e) => s + e.subtotal);
 
-  double get promoDiscount {
-    final p = _selectedPromo;
-    if (p == null || !p.isRunning) return 0.0;
-    if (p.promoType == 'diskon_persen') {
-      if (subtotal < p.minPurchase) return 0.0;
-      return subtotal * (p.discountValue.clamp(0.0, 100.0) / 100.0);
+  double get promoDiscount => _promoEvaluation.totalCartDiscount;
+
+  void _recalculatePromos({DateTime? atTime}) {
+    final categories = <int, String>{};
+    final stocks = <int, double>{};
+    for (final p in _products) {
+      if (p.category.isNotEmpty) categories[p.id] = p.category;
+      if (p.managesStock) stocks[p.id] = p.stock;
     }
-    if (p.promoType == 'potongan_nominal') {
-      if (subtotal < p.minPurchase) return 0.0;
-      return p.discountValue.clamp(0.0, subtotal);
-    }
-    if (p.promoType == 'beli_x_gratis_y') {
-      final buy = p.buyQty ?? 0;
-      final get = p.getQty ?? 0;
-      if (buy <= 0 || get <= 0) return 0.0;
-      double totalFree = 0.0;
-      for (final item in _cartItems) {
-        if (p.targetProductId != null && item.productId != p.targetProductId) continue;
-        final group = buy + get;
-        final sets = item.qty ~/ group;
-        if (sets > 0) totalFree += sets * get * item.unitPrice;
-      }
-      return totalFree;
-    }
-    return 0.0;
+    _promoEvaluation = StaffPromoEngine.evaluate(
+      paidItems: _cartItems,
+      promos: _promos,
+      productCategoriesById: categories,
+      availableStockByProductId: stocks,
+      selectedPromo: _selectedPromo,
+      promoOptOut: _promoOptOut,
+      atTime: atTime,
+    );
   }
 
   double get discountTotal => (_manualDiscount + promoDiscount).clamp(0.0, subtotal);
@@ -294,10 +297,12 @@ class StaffSessionController extends ChangeNotifier {
       _customerName = savedCart.customerName;
       _customerPhone = savedCart.customerPhone;
       _manualDiscount = savedCart.manualDiscount;
+      _promoOptOut = savedCart.promoOptOut;
       if (savedCart.selectedPromoId != null) {
         _selectedPromo = _promos.where((p) => p.id == savedCart.selectedPromoId).firstOrNull;
       }
     }
+    _recalculatePromos();
   }
 
   void _attachWsListeners() {
@@ -426,6 +431,71 @@ class StaffSessionController extends ChangeNotifier {
         candidateServerUrls: cleanCandidates,
       );
       await _credStore.saveCredentials(_credentials!);
+    }
+    _syncFailbackTimerState();
+  }
+
+  void _syncFailbackTimerState() {
+    final shouldMonitor = _credentials != null &&
+        _credentials!.isPaired &&
+        _credentials!.primaryServerUrl.isNotEmpty &&
+        _activeNetworkMode == 'backup_hotspot';
+    if (!shouldMonitor) {
+      _failbackTimer?.cancel();
+      _failbackTimer = null;
+      return;
+    }
+    _failbackTimer ??= Timer.periodic(const Duration(seconds: 20), (_) {
+      unawaited(tryFailbackToPrimaryRouter());
+    });
+  }
+
+  /// Otomatis mendeteksi saat Router Toko Utama kembali online ketika terminal
+  /// sedang berjalan pada mode `backup_hotspot`, memverifikasi sertifikat TLS &
+  /// `server_id`, lalu kembali ke Router Utama tanpa menghapus keranjang/sesi.
+  Future<bool> tryFailbackToPrimaryRouter() async {
+    final creds = _credentials;
+    if (creds == null ||
+        !creds.isPaired ||
+        _activeNetworkMode != 'backup_hotspot' ||
+        _isCheckingOut ||
+        _isConnecting) {
+      return false;
+    }
+    final primaryUrl = creds.primaryServerUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (primaryUrl.isEmpty || primaryUrl == creds.serverUrl) {
+      return false;
+    }
+
+    try {
+      httpClient.setPinnedFingerprints(
+        primarySha256: creds.tlsCertSha256,
+        nextSha256: creds.nextCertSha256,
+      );
+      final hasRotatedBackupCert =
+          creds.nextCertSha256 != null && creds.nextCertSha256!.isNotEmpty;
+      final health = await httpClient.checkHealthVerified(
+        baseUrl: primaryUrl,
+        expectedSha256: hasRotatedBackupCert ? null : creds.tlsCertSha256,
+        expectedServerId: creds.serverId.isNotEmpty ? creds.serverId : null,
+      );
+      final mode = (health['network_mode'] ?? 'primary_router').toString().trim();
+      if (mode == 'backup_hotspot') {
+        return false;
+      }
+
+      await _persistWinningEndpoint(primaryUrl, health);
+      _adminReachable = true;
+      _serverUnavailableFlag = false;
+      _statusMessage = 'Router Utama kembali aktif. Otomatis berpindah ke $primaryUrl.';
+      unawaited(wsClient.connect());
+      unawaited(reconcilePendingCheckoutIntents());
+      unawaited(syncCatalogIncremental());
+      unawaited(syncPromos());
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -767,6 +837,7 @@ class StaffSessionController extends ChangeNotifier {
       await _credStore.saveCredentials(_credentials!);
     }
     await _absorbServerTopology(health);
+    _syncFailbackTimerState();
     _statusMessage = _activeNetworkMode == 'backup_hotspot'
         ? 'Terhubung melalui Hotspot Cadangan ($winningUrl).'
         : 'Terhubung melalui Router Utama ($winningUrl).';
@@ -1045,6 +1116,7 @@ class StaffSessionController extends ChangeNotifier {
       _lastSyncVersion = serverSyncVer;
       await _localDb.setLastSyncVersion(serverSyncVer);
       _products = await _localDb.getCachedProducts();
+      _recalculatePromos();
       notifyListeners();
     } catch (e) {
       await _inspectFatalAuthError(e);
@@ -1082,6 +1154,7 @@ class StaffSessionController extends ChangeNotifier {
       }
       _lastSyncVersion = nextVer;
       await _localDb.setLastSyncVersion(nextVer);
+      _recalculatePromos();
       notifyListeners();
     } catch (e) {
       await _inspectFatalAuthError(e);
@@ -1100,6 +1173,7 @@ class StaffSessionController extends ChangeNotifier {
       if (_selectedPromo != null && !_promos.any((p) => p.id == _selectedPromo!.id)) {
         _selectedPromo = null;
       }
+      _recalculatePromos();
       notifyListeners();
     } catch (_) {}
   }
@@ -1342,6 +1416,7 @@ class StaffSessionController extends ChangeNotifier {
         productId: product.id,
         productCode: product.code,
         productName: product.name,
+        category: product.category,
         unitName: unitName,
         conversionFactor: conv,
         qty: qtyDelta,
@@ -1350,6 +1425,7 @@ class StaffSessionController extends ChangeNotifier {
       ));
     }
 
+    _recalculatePromos();
     await _persistCart();
     notifyListeners();
     return (success: true, message: null);
@@ -1379,6 +1455,7 @@ class StaffSessionController extends ChangeNotifier {
           : item.unitPrice;
       _cartItems[index] = item.copyWith(qty: newQty, unitPrice: nextPrice);
     }
+    _recalculatePromos();
     await _persistCart();
     notifyListeners();
   }
@@ -1391,6 +1468,16 @@ class StaffSessionController extends ChangeNotifier {
 
   Future<void> setSelectedPromo(StaffPromo? promo) async {
     _selectedPromo = promo;
+    _promoOptOut = promo == null;
+    _recalculatePromos();
+    await _persistCart();
+    notifyListeners();
+  }
+
+  Future<void> useAutoPromo() async {
+    _selectedPromo = null;
+    _promoOptOut = false;
+    _recalculatePromos();
     await _persistCart();
     notifyListeners();
   }
@@ -1457,6 +1544,9 @@ class StaffSessionController extends ChangeNotifier {
     _manualDiscount = target.manualDiscount;
     await _localDb.deleteHeldOrder(holdUuid);
     _heldOrders = await _localDb.loadHeldOrders();
+    _promoOptOut = false;
+    _selectedPromo = null;
+    _recalculatePromos();
     await _persistCart();
     notifyListeners();
   }
@@ -1467,6 +1557,8 @@ class StaffSessionController extends ChangeNotifier {
     _customerName = 'Pelanggan Umum';
     _customerPhone = '';
     _selectedPromo = null;
+    _promoOptOut = false;
+    _promoEvaluation = StaffPromoEvaluationResult.empty;
     _manualDiscount = 0.0;
     _paymentMethod = 'tunai';
     _creditUsed = 0.0;
@@ -1482,6 +1574,7 @@ class StaffSessionController extends ChangeNotifier {
       customerName: _customerName,
       customerPhone: _customerPhone,
       selectedPromoId: _selectedPromo?.id,
+      promoOptOut: _promoOptOut,
       manualDiscount: _manualDiscount,
     );
   }
@@ -1513,6 +1606,7 @@ class StaffSessionController extends ChangeNotifier {
       'customer_name': _customerName,
       'customer_phone': _customerPhone,
       'promo_id': _selectedPromo?.id,
+      'promo_opt_out': _promoOptOut,
       'manual_discount': _manualDiscount,
       'payment_method': _paymentMethod,
       'credit_used': _creditUsed,
@@ -1690,6 +1784,8 @@ class StaffSessionController extends ChangeNotifier {
   }
 
   Future<void> _handleLocalSessionClear({String? message}) async {
+    _failbackTimer?.cancel();
+    _failbackTimer = null;
     await wsClient.disconnect();
     await _credStore.clearSession();
     _credentials = _credentials?.copyWith(clearSession: true);
@@ -1703,6 +1799,8 @@ class StaffSessionController extends ChangeNotifier {
 
   Future<void> _handleRevokedByServer() async {
     _revokedFlag = true;
+    _failbackTimer?.cancel();
+    _failbackTimer = null;
     await wsClient.disconnect();
     await _credStore.clearAll();
     await _localDb.clearAllLocalData();
@@ -1721,6 +1819,7 @@ class StaffSessionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _failbackTimer?.cancel();
     _wsEventSub?.cancel();
     _wsStateSub?.cancel();
     wsClient.dispose();
