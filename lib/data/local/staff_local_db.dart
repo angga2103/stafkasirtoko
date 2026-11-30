@@ -14,7 +14,7 @@ import '../models/staff_models.dart';
 /// - Stores ONLY read-only product/promo/customer cache, persistent active cart,
 ///   local held drafts, in-flight idempotency intents, and <= 30 confirmed receipt previews.
 class StaffLocalDb {
-  static const int dbVersion = 2;
+  static const int dbVersion = 3;
   static final StaffLocalDb instance = StaffLocalDb._init();
 
   Database? _db;
@@ -25,6 +25,7 @@ class StaffLocalDb {
   Future<Database> get database async {
     if (_db != null && _db!.isOpen) return _db!;
     final dbPath = _testDbPath ?? await _defaultPath();
+    await _backupDatabaseFileBeforeUpgrade(dbPath);
     _db = await openDatabase(
       dbPath,
       version: dbVersion,
@@ -67,6 +68,21 @@ class StaffLocalDb {
     await _db?.close();
     _db = null;
     _testDbPath = null;
+  }
+
+
+  Future<void> _backupDatabaseFileBeforeUpgrade(String dbPath) async {
+    if (dbPath == inMemoryDatabasePath) return;
+    try {
+      final file = File(dbPath);
+      if (!await file.exists()) return;
+      final bakFile = File('$dbPath.pre_v$dbVersion.bak');
+      if (!await bakFile.exists()) {
+        await file.copy(bakFile.path);
+      }
+    } catch (_) {
+      // Never crash DB startup if filesystem backup fails
+    }
   }
 
   Future<void> _onConfigure(Database db) async {
@@ -258,6 +274,39 @@ class StaffLocalDb {
 
     await db.execute('CREATE INDEX idx_cached_products_barcode ON cached_products (barcode)');
     await db.execute('CREATE INDEX idx_cached_units_barcode ON cached_product_units (barcode)');
+    await _createAccountabilityTables(db);
+  }
+
+
+  Future<void> _createAccountabilityTables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS pending_staff_actions (
+        idempotency_key TEXT PRIMARY KEY,
+        action_type TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        photo_uuid TEXT NOT NULL DEFAULT '',
+        photo_local_path TEXT NOT NULL DEFAULT '',
+        photo_sha256 TEXT NOT NULL DEFAULT '',
+        linked_type TEXT NOT NULL DEFAULT '',
+        accountability_session_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cached_staff_accountability (
+        cashier_id INTEGER PRIMARY KEY,
+        summary_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_pending_staff_actions_status '
+      'ON pending_staff_actions(status, created_at)',
+    );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -274,6 +323,9 @@ class StaffLocalDb {
       await _addColIfMissing(db, 'cached_promos', 'is_stackable', 'INTEGER NOT NULL DEFAULT 0');
       await _addColIfMissing(db, 'active_cart', 'promo_opt_out', 'INTEGER NOT NULL DEFAULT 0');
       await _addColIfMissing(db, 'active_cart_items', 'category', "TEXT NOT NULL DEFAULT ''");
+    }
+    if (oldVersion < 3) {
+      await _createAccountabilityTables(db);
     }
   }
 
@@ -319,6 +371,8 @@ class StaffLocalDb {
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('recent_receipt_cache');
+      await txn.delete('pending_staff_actions');
+      await txn.delete('cached_staff_accountability');
       await txn.delete('pending_checkout_intents');
       await txn.delete('local_held_orders');
       await txn.delete('active_cart_items');
@@ -726,4 +780,97 @@ class StaffLocalDb {
             jsonDecode(r['receipt_json'].toString()) as Map<String, dynamic>))
         .toList();
   }
+  Future<void> saveCachedAccountabilitySummary(
+    StaffAccountabilitySummary summary,
+  ) async {
+    final db = await database;
+    await db.insert(
+      'cached_staff_accountability',
+      {
+        'cashier_id': summary.cashierId,
+        'summary_json': jsonEncode(summary.toJson()),
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<StaffAccountabilitySummary?> loadCachedAccountabilitySummary(
+    int cashierId,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      'cached_staff_accountability',
+      where: 'cashier_id = ?',
+      whereArgs: [cashierId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final decoded = jsonDecode((rows.first['summary_json'] ?? '{}').toString());
+      if (decoded is Map) {
+        return StaffAccountabilitySummary.fromJson(
+          Map<String, dynamic>.from(decoded),
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> enqueuePendingStaffAction(PendingStaffAction action) async {
+    final db = await database;
+    await db.insert(
+      'pending_staff_actions',
+      action.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<PendingStaffAction>> loadPendingStaffActions() async {
+    final db = await database;
+    final rows = await db.query(
+      'pending_staff_actions',
+      orderBy: 'created_at ASC',
+    );
+    return rows.map((e) => PendingStaffAction.fromMap(e)).toList();
+  }
+
+  Future<void> markPendingStaffActionStatus(
+    String key,
+    String status, {
+    String? errorMessage,
+    bool incrementRetry = false,
+  }) async {
+    final db = await database;
+    if (incrementRetry) {
+      await db.rawUpdate(
+        '''
+        UPDATE pending_staff_actions
+        SET status = ?, error_message = ?, retry_count = retry_count + 1
+        WHERE idempotency_key = ?
+        ''',
+        [status, errorMessage, key],
+      );
+    } else {
+      await db.update(
+        'pending_staff_actions',
+        {
+          'status': status,
+          'error_message': errorMessage,
+        },
+        where: 'idempotency_key = ?',
+        whereArgs: [key],
+      );
+    }
+  }
+
+  Future<void> deletePendingStaffAction(String key) async {
+    final db = await database;
+    await db.delete(
+      'pending_staff_actions',
+      where: 'idempotency_key = ?',
+      whereArgs: [key],
+    );
+  }
+
 }

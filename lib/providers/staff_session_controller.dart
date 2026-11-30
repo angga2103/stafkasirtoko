@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/network/lan_discovery_client.dart';
 import '../../core/network/lan_http_client.dart';
+import '../core/services/staff_evidence_photo_service.dart';
 import '../../core/network/lan_ws_client.dart';
 import '../../core/promo/staff_promo_engine.dart';
 import '../../core/security/request_signer.dart';
@@ -49,6 +50,19 @@ extension StaffNetworkStatusLabel on StaffNetworkStatus {
         return 'Server Tidak Tersedia';
     }
   }
+}
+
+
+class AccountabilityActionOutcome {
+  final bool success;
+  final bool queuedOffline;
+  final String message;
+
+  const AccountabilityActionOutcome({
+    required this.success,
+    this.queuedOffline = false,
+    required this.message,
+  });
 }
 
 class StaffSessionController extends ChangeNotifier {
@@ -96,6 +110,13 @@ class StaffSessionController extends ChangeNotifier {
   String _paymentMethod = 'tunai';
   double _creditUsed = 0.0;
   double _amountPaid = 0.0;
+  double _splitCashAmount = 0.0;
+  double _splitQrisAmount = 0.0;
+  double _splitTransferAmount = 0.0;
+  double _splitKasbonAmount = 0.0;
+  StaffAccountabilitySummary? _accountabilitySummary;
+  List<PendingStaffAction> _pendingStaffActions = const [];
+  bool _accountabilityBusy = false;
   Timer? _failbackTimer;
 
   bool _wsConnected = false;
@@ -214,7 +235,8 @@ class StaffSessionController extends ChangeNotifier {
         _credentials!.sessionToken!.isEmpty) {
       return TerminalConnectionState.connectedNoSession;
     }
-    if (_currentShift == null || !_currentShift!.isOpen) {
+    if ((_currentShift == null || !_currentShift!.isOpen) &&
+        !hasOpenAccountabilitySession) {
       return TerminalConnectionState.shiftClosed;
     }
     return TerminalConnectionState.onlineReady;
@@ -255,8 +277,29 @@ class StaffSessionController extends ChangeNotifier {
       (_taxEnabled && _taxRate > 0) ? discountedSubtotal * (_taxRate / 100.0) : 0.0;
   double get grandTotal => discountedSubtotal + taxAmount;
   double get netPayable => (grandTotal - _creditUsed).clamp(0.0, grandTotal);
-  double get changeAmount =>
-      _paymentMethod == 'tunai' && _amountPaid >= netPayable ? _amountPaid - netPayable : 0.0;
+  double get splitCashAmount => _splitCashAmount;
+  double get splitQrisAmount => _splitQrisAmount;
+  double get splitTransferAmount => _splitTransferAmount;
+  double get splitKasbonAmount => _splitKasbonAmount;
+  StaffAccountabilitySummary? get accountabilitySummary => _accountabilitySummary;
+  StaffAccountabilitySession? get openAccountabilitySession =>
+      _accountabilitySummary?.openSession;
+  bool get hasOpenAccountabilitySession =>
+      _accountabilitySummary?.openSession?.isOpen ?? false;
+  List<PendingStaffAction> get pendingStaffActions => _pendingStaffActions;
+  int get pendingStaffActionCount => _pendingStaffActions.length;
+  bool get accountabilityBusy => _accountabilityBusy;
+
+  double get changeAmount {
+    if (_paymentMethod == 'campuran') {
+      if (_splitCashAmount <= 0.001) return 0.0;
+      final chg = _amountPaid - _splitCashAmount;
+      return chg > 0 ? chg : 0.0;
+    }
+    if (_paymentMethod != 'tunai') return 0.0;
+    final chg = _amountPaid - netPayable;
+    return chg > 0 ? chg : 0.0;
+  }
 
   // ==================== LIFECYCLE & INITIALIZATION ====================
 
@@ -289,6 +332,10 @@ class StaffSessionController extends ChangeNotifier {
     _customers = await _localDb.getCachedCustomers();
     _heldOrders = await _localDb.loadHeldOrders();
     _recentReceipts = await _localDb.loadCachedRecentReceipts();
+    _pendingStaffActions = await _localDb.loadPendingStaffActions();
+    if (_cashier != null) {
+      _accountabilitySummary = await _localDb.loadCachedAccountabilitySummary(_cashier!.id);
+    }
 
     final savedCart = await _localDb.loadActiveCart();
     if (savedCart != null) {
@@ -335,6 +382,8 @@ class StaffSessionController extends ChangeNotifier {
           }
           unawaited(refreshShiftAndRegisters());
           unawaited(reconcilePendingCheckoutIntents());
+          unawaited(refreshAccountabilitySummary());
+          unawaited(reconcilePendingStaffActions());
           break;
         case 'pong':
           _adminReachable = true;
@@ -359,6 +408,10 @@ class StaffSessionController extends ChangeNotifier {
           break;
         case 'shift_changed':
           unawaited(refreshShiftAndRegisters());
+          unawaited(refreshAccountabilitySummary());
+          break;
+        case 'accountability_updated':
+          unawaited(refreshAccountabilitySummary());
           break;
         case 'terminal_policy_updated':
           unawaited(syncBootstrapAndCert());
@@ -988,6 +1041,8 @@ class StaffSessionController extends ChangeNotifier {
     await _localDb.clearAllLocalData();
     _credentials = null;
     _cashier = null;
+    _accountabilitySummary = null;
+    _pendingStaffActions = const [];
     _currentShift = null;
     _products = [];
     _promos = [];
@@ -1036,6 +1091,8 @@ class StaffSessionController extends ChangeNotifier {
     await syncCustomers();
     await refreshShiftAndRegisters();
     await syncRecentReceiptsFromServer();
+    await refreshAccountabilitySummary();
+    unawaited(reconcilePendingStaffActions());
     await reconcilePendingCheckoutIntents();
     await wsClient.connect();
   }
@@ -1232,6 +1289,7 @@ class StaffSessionController extends ChangeNotifier {
       );
       _currentShift = StaffShift.fromMap(Map<String, dynamic>.from(res['data']['shift'] as Map));
       await refreshShiftAndRegisters();
+      unawaited(refreshAccountabilitySummary());
       notifyListeners();
       return true;
     } catch (e) {
@@ -1260,6 +1318,7 @@ class StaffSessionController extends ChangeNotifier {
       );
       _currentShift = null;
       await refreshShiftAndRegisters();
+      unawaited(refreshAccountabilitySummary());
       notifyListeners();
       return Map<String, dynamic>.from(res['data'] as Map);
     } catch (e) {
@@ -1502,6 +1561,12 @@ class StaffSessionController extends ChangeNotifier {
 
   void setPaymentMethod(String method) {
     _paymentMethod = method;
+    if (method != 'campuran') {
+      _splitCashAmount = 0.0;
+      _splitQrisAmount = 0.0;
+      _splitTransferAmount = 0.0;
+      _splitKasbonAmount = 0.0;
+    }
     notifyListeners();
   }
 
@@ -1512,6 +1577,26 @@ class StaffSessionController extends ChangeNotifier {
 
   void setAmountPaid(double val) {
     _amountPaid = val < 0 ? 0.0 : val;
+    notifyListeners();
+  }
+
+  void setSplitPayment({
+    double cashAmount = 0.0,
+    double qrisAmount = 0.0,
+    double transferAmount = 0.0,
+    double kasbonAmount = 0.0,
+    double? cashTendered,
+  }) {
+    _paymentMethod = 'campuran';
+    _splitCashAmount = cashAmount < 0 ? 0.0 : cashAmount;
+    _splitQrisAmount = qrisAmount < 0 ? 0.0 : qrisAmount;
+    _splitTransferAmount = transferAmount < 0 ? 0.0 : transferAmount;
+    _splitKasbonAmount = kasbonAmount < 0 ? 0.0 : kasbonAmount;
+    if (cashTendered != null) {
+      _amountPaid = cashTendered < 0 ? 0.0 : cashTendered;
+    } else {
+      _amountPaid = _splitCashAmount;
+    }
     notifyListeners();
   }
 
@@ -1563,6 +1648,10 @@ class StaffSessionController extends ChangeNotifier {
     _paymentMethod = 'tunai';
     _creditUsed = 0.0;
     _amountPaid = 0.0;
+    _splitCashAmount = 0.0;
+    _splitQrisAmount = 0.0;
+    _splitTransferAmount = 0.0;
+    _splitKasbonAmount = 0.0;
     await _persistCart();
     notifyListeners();
   }
@@ -1600,8 +1689,9 @@ class StaffSessionController extends ChangeNotifier {
     final idemKey = overrideIdempotencyKey ?? RequestSigner.generateIdempotencyKey();
     final payload = {
       'idempotency_key': idemKey,
-      'shift_id': _currentShift!.id,
-      'cash_register_id': _currentShift!.cashRegisterId,
+      'shift_id': _currentShift?.id,
+      'cash_register_id': _currentShift?.cashRegisterId ?? _accountabilitySummary?.openSession?.cashRegisterId,
+      'accountability_session_id': _accountabilitySummary?.openSession?.id,
       'customer_id': _customerId,
       'customer_name': _customerName,
       'customer_phone': _customerPhone,
@@ -1611,6 +1701,19 @@ class StaffSessionController extends ChangeNotifier {
       'payment_method': _paymentMethod,
       'credit_used': _creditUsed,
       'amount_paid': _amountPaid,
+      if (_paymentMethod == 'campuran') ...{
+        'cash_amount': _splitCashAmount,
+        'qris_amount': _splitQrisAmount,
+        'transfer_amount': _splitTransferAmount,
+        'kasbon_amount': _splitKasbonAmount,
+        'payment_breakdown': [
+          if (_creditUsed > 0.001) {'method': 'saldo_kredit', 'amount': _creditUsed},
+          if (_splitCashAmount > 0.001) {'method': 'tunai', 'amount': _splitCashAmount},
+          if (_splitQrisAmount > 0.001) {'method': 'qris', 'amount': _splitQrisAmount},
+          if (_splitTransferAmount > 0.001) {'method': 'transfer', 'amount': _splitTransferAmount},
+          if (_splitKasbonAmount > 0.001) {'method': 'kasbon', 'amount': _splitKasbonAmount},
+        ],
+      },
       'expected_grand_total': grandTotal,
       'note': note.trim(),
       'request_print': requestPrint,
@@ -1644,6 +1747,7 @@ class StaffSessionController extends ChangeNotifier {
       _recentReceipts = await _localDb.loadCachedRecentReceipts();
       await clearCart();
       unawaited(syncCatalogIncremental());
+      unawaited(refreshAccountabilitySummary());
       return (receipt: receipt, printJob: pJob, error: null);
     } on LanNetworkException catch (e) {
       // Network interrupted mid-flight: preserve cart & mark uncertain for reconnect reconciliation
@@ -1825,4 +1929,415 @@ class StaffSessionController extends ChangeNotifier {
     wsClient.dispose();
     super.dispose();
   }
+  // ==================== ACCOUNTABILITY & EVIDENCE PHOTO WORKFLOWS ====================
+
+  String _makeActionKey(String prefix) {
+    return '$prefix-${_cashier?.id ?? 0}-${_uuid.v4().substring(0, 8)}';
+  }
+
+  Future<void> refreshAccountabilitySummary({bool silent = true}) async {
+    if (_credentials == null || !_credentials!.isPaired || _cashier == null || (_credentials!.sessionToken ?? '').isEmpty) {
+      return;
+    }
+    try {
+      final res = await httpClient.get('/api/v1/accountability/current');
+      final data = res['data'] is Map
+          ? Map<String, dynamic>.from(res['data'] as Map)
+          : res;
+      final summary = StaffAccountabilitySummary.fromJson(data);
+      _accountabilitySummary = summary;
+      await _localDb.saveCachedAccountabilitySummary(summary);
+      notifyListeners();
+    } on LanNetworkException {
+      final cached = await _localDb.loadCachedAccountabilitySummary(_cashier!.id);
+      if (cached != null) {
+        _accountabilitySummary = cached;
+        notifyListeners();
+      }
+    } on LanApiException catch (e) {
+      if (!silent) {
+        _lastError = e.message;
+        notifyListeners();
+      }
+    } catch (e) {
+      if (!silent) {
+        _lastError = e.toString();
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<String?> _uploadEvidencePhotoOnline({
+    required StaffProcessedEvidence photo,
+    required String linkedType,
+    int? accountabilitySessionId,
+    String caption = '',
+    required String photoIdempotencyKey,
+  }) async {
+    final b64 = await photo.readAsBase64();
+    final res = await httpClient.post(
+      '/api/v1/accountability/evidence-photos',
+      idempotencyKey: photoIdempotencyKey,
+      timeout: const Duration(seconds: 20),
+      body: {
+        'photo_uuid': photo.photoUuid,
+        'sha256_hex': photo.sha256Hex,
+        'image_base64': b64,
+        'accountability_session_id': accountabilitySessionId ?? openAccountabilitySession?.id,
+        'linked_type': linkedType,
+        'caption': caption,
+      },
+    );
+    final data = res['data'] is Map
+        ? Map<String, dynamic>.from(res['data'] as Map)
+        : res;
+    final ev = data['evidence_photo'];
+    if (ev is Map && (ev['photo_uuid'] ?? '').toString().isNotEmpty) {
+      return ev['photo_uuid'].toString();
+    }
+    return photo.photoUuid;
+  }
+
+  Future<AccountabilityActionOutcome> openPersonalAccountabilitySession({
+    required String storageType,
+    String? storageLabel,
+    double openingCash = 0.0,
+    String note = '',
+  }) async {
+    _accountabilityBusy = true;
+    notifyListeners();
+    final key = _makeActionKey('OPEN');
+    final body = {
+      'storage_type': storageType,
+      if (storageLabel != null && storageLabel.trim().isNotEmpty)
+        'storage_label': storageLabel.trim(),
+      'opening_cash': openingCash < 0 ? 0.0 : openingCash,
+      'shift_id': _currentShift?.id,
+      'cash_register_id': _currentShift?.cashRegisterId ?? _assignedRegister?.id,
+      'note': note.trim(),
+    };
+    try {
+      await httpClient.post(
+        '/api/v1/accountability/open',
+        idempotencyKey: key,
+        body: body,
+      );
+      await refreshAccountabilitySummary(silent: false);
+      return const AccountabilityActionOutcome(
+        success: true,
+        message: 'Sesi pertanggungjawaban kasir pribadi berhasil dibuka.',
+      );
+    } on LanApiException catch (e) {
+      return AccountabilityActionOutcome(success: false, message: e.message);
+    } on LanNetworkException {
+      return const AccountabilityActionOutcome(
+        success: false,
+        message: 'Tidak dapat membuka sesi baru saat koneksi Admin terputus.',
+      );
+    } catch (e) {
+      return AccountabilityActionOutcome(success: false, message: e.toString());
+    } finally {
+      _accountabilityBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<AccountabilityActionOutcome> submitCashExpenseWithPhoto({
+    required String category,
+    required double amount,
+    String note = '',
+    int? accountabilitySessionId,
+    StaffProcessedEvidence? photo,
+  }) async {
+    final targetSessId = accountabilitySessionId ?? openAccountabilitySession?.id;
+    final key = _makeActionKey('EXP');
+    final payload = <String, dynamic>{
+      'accountability_session_id': targetSessId,
+      'category': category.trim().isEmpty ? 'Operasional Lainnya' : category.trim(),
+      'amount': amount,
+      'note': note.trim(),
+      'evidence_photo_uuid': photo?.photoUuid ?? '',
+    };
+    return _submitOrQueueAccountabilityAction(
+      actionType: 'expense',
+      endpoint: '/api/v1/accountability/expenses',
+      linkedType: 'expense',
+      accountabilitySessionId: targetSessId,
+      idempotencyKey: key,
+      payload: payload,
+      photo: photo,
+      photoCaption: 'Bukti pengeluaran: $category',
+      successMessage:
+          'Pengeluaran kas diajukan ke Admin (status: menunggu verifikasi Admin).',
+    );
+  }
+
+  Future<AccountabilityActionOutcome> reportDepositWithPhoto({
+    required double reportedAmount,
+    String depositStage = 'partial_mid_shift',
+    String storageLocation = '',
+    String custodyHolderName = '',
+    String cashierNote = '',
+    int? accountabilitySessionId,
+    StaffProcessedEvidence? photo,
+  }) async {
+    final targetSessId = accountabilitySessionId ?? openAccountabilitySession?.id;
+    final key = _makeActionKey('DEP');
+    final payload = <String, dynamic>{
+      'accountability_session_id': targetSessId,
+      'reported_amount': reportedAmount,
+      'deposit_stage': depositStage,
+      'storage_location': storageLocation.trim(),
+      'custody_holder_name': custodyHolderName.trim(),
+      'cashier_note': cashierNote.trim(),
+      'evidence_photo_uuid': photo?.photoUuid ?? '',
+    };
+    return _submitOrQueueAccountabilityAction(
+      actionType: 'deposit',
+      endpoint: '/api/v1/accountability/deposits',
+      linkedType: 'deposit',
+      accountabilitySessionId: targetSessId,
+      idempotencyKey: key,
+      payload: payload,
+      photo: photo,
+      photoCaption: 'Bukti setoran ($depositStage)',
+      successMessage: 'Laporan setoran tercatat. Menunggu verifikasi Admin.',
+    );
+  }
+
+  Future<AccountabilityActionOutcome> closePersonalAccountabilityWithPhoto({
+    required double countedCash,
+    double? reportedDepositAmount,
+    String storageLocation = '',
+    String note = '',
+    int? accountabilitySessionId,
+    StaffProcessedEvidence? photo,
+  }) async {
+    final targetSessId = accountabilitySessionId ?? openAccountabilitySession?.id;
+    final key = _makeActionKey('CLS');
+    final payload = <String, dynamic>{
+      'accountability_session_id': targetSessId,
+      'counted_cash': countedCash,
+      'reported_deposit_amount': ?reportedDepositAmount,
+      'storage_location': storageLocation.trim(),
+      'note': note.trim(),
+      'evidence_photo_uuid': photo?.photoUuid ?? '',
+    };
+    return _submitOrQueueAccountabilityAction(
+      actionType: 'close_session',
+      endpoint: '/api/v1/accountability/close',
+      linkedType: 'deposit',
+      accountabilitySessionId: targetSessId,
+      idempotencyKey: key,
+      payload: payload,
+      photo: photo,
+      photoCaption: 'Bukti penutupan sesi kas',
+      successMessage:
+          'Sesi kasir berhasil ditutup. Setoran/selisih tetap dipantau hingga diselesaikan Admin.',
+    );
+  }
+
+  Future<AccountabilityActionOutcome> submitShortagePaymentWithPhoto({
+    required int discrepancyCaseId,
+    required double amount,
+    String paymentMethod = 'tunai',
+    String note = '',
+    StaffProcessedEvidence? photo,
+  }) async {
+    final key = _makeActionKey('SHP');
+    final payload = <String, dynamic>{
+      'discrepancy_case_id': discrepancyCaseId,
+      'amount': amount,
+      'payment_method': paymentMethod,
+      'note': note.trim(),
+      'evidence_photo_uuid': photo?.photoUuid ?? '',
+    };
+    return _submitOrQueueAccountabilityAction(
+      actionType: 'shortage_payment',
+      endpoint: '/api/v1/accountability/shortage-payments',
+      linkedType: 'shortage_payment',
+      accountabilitySessionId: openAccountabilitySession?.id,
+      idempotencyKey: key,
+      payload: payload,
+      photo: photo,
+      photoCaption: 'Bukti pembayaran kekurangan kas #$discrepancyCaseId',
+      successMessage:
+          'Pembayaran kekurangan dikirim. Menunggu konfirmasi Admin.',
+    );
+  }
+
+  Future<AccountabilityActionOutcome> _submitOrQueueAccountabilityAction({
+    required String actionType,
+    required String endpoint,
+    required String linkedType,
+    required int? accountabilitySessionId,
+    required String idempotencyKey,
+    required Map<String, dynamic> payload,
+    required StaffProcessedEvidence? photo,
+    required String photoCaption,
+    required String successMessage,
+  }) async {
+    _accountabilityBusy = true;
+    notifyListeners();
+    try {
+      if (photo != null) {
+        final uploadedUuid = await _uploadEvidencePhotoOnline(
+          photo: photo,
+          linkedType: linkedType,
+          accountabilitySessionId: accountabilitySessionId,
+          caption: photoCaption,
+          photoIdempotencyKey: 'PHOTO:$idempotencyKey',
+        );
+        if (uploadedUuid != null && uploadedUuid.isNotEmpty) {
+          payload['evidence_photo_uuid'] = uploadedUuid;
+        }
+      }
+      await httpClient.post(
+        endpoint,
+        idempotencyKey: idempotencyKey,
+        body: payload,
+      );
+      await refreshAccountabilitySummary(silent: true);
+      return AccountabilityActionOutcome(success: true, message: successMessage);
+    } on LanApiException catch (e) {
+      return AccountabilityActionOutcome(success: false, message: e.message);
+    } on LanNetworkException catch (e) {
+      final action = PendingStaffAction(
+        idempotencyKey: idempotencyKey,
+        actionType: actionType,
+        endpoint: endpoint,
+        payloadJson: jsonEncode(payload),
+        photoUuid: photo?.photoUuid ?? '',
+        photoLocalPath: photo?.filePath ?? '',
+        photoSha256: photo?.sha256Hex ?? '',
+        linkedType: linkedType,
+        accountabilitySessionId: accountabilitySessionId,
+        status: 'pending',
+        createdAt: DateTime.now(),
+      );
+      await _localDb.enqueuePendingStaffAction(action);
+      _pendingStaffActions = await _localDb.loadPendingStaffActions();
+      return AccountabilityActionOutcome(
+        success: true,
+        queuedOffline: true,
+        message:
+            'Koneksi ke Admin terputus (${e.message}). Data & foto SHA-256 disimpan di antrean lokal dan akan disinkronkan otomatis tanpa duplikasi.',
+      );
+    } catch (e) {
+      return AccountabilityActionOutcome(success: false, message: e.toString());
+    } finally {
+      _accountabilityBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> reconcilePendingStaffActions() async {
+    if (_credentials == null || !_credentials!.isPaired || _cashier == null || (_credentials!.sessionToken ?? '').isEmpty) return;
+    final items = await _localDb.loadPendingStaffActions();
+    if (items.isEmpty) {
+      _pendingStaffActions = const [];
+      notifyListeners();
+      return;
+    }
+
+    var changed = false;
+    for (final item in items) {
+      if (item.status == 'failed') continue;
+      try {
+        await _localDb.markPendingStaffActionStatus(item.idempotencyKey, 'reconciling');
+        final check = await httpClient.get(
+          '/api/v1/accountability/reconcile-idempotency/${Uri.encodeComponent(item.idempotencyKey)}',
+        );
+        final checkData = check['data'] is Map
+            ? Map<String, dynamic>.from(check['data'] as Map)
+            : check;
+        if (checkData['found'] == true) {
+          await _localDb.deletePendingStaffAction(item.idempotencyKey);
+          changed = true;
+          continue;
+        }
+
+        final payload = item.parsedPayload;
+        if (item.photoLocalPath.isNotEmpty) {
+          final file = File(item.photoLocalPath);
+          if (await file.exists()) {
+            final bytes = await file.readAsBytes();
+            final b64 = base64Encode(bytes);
+            final resPhoto = await httpClient.post(
+              '/api/v1/accountability/evidence-photos',
+              idempotencyKey: 'PHOTO:${item.idempotencyKey}',
+              timeout: const Duration(seconds: 20),
+              body: {
+                'photo_uuid': item.photoUuid,
+                'sha256_hex': item.photoSha256,
+                'image_base64': b64,
+                'accountability_session_id': item.accountabilitySessionId ?? openAccountabilitySession?.id,
+                'linked_type': item.linkedType.isEmpty ? 'expense' : item.linkedType,
+                'caption': '${item.actionLabel} (sinkronisasi offline)',
+              },
+            );
+            final photoData = resPhoto['data'] is Map
+                ? Map<String, dynamic>.from(resPhoto['data'] as Map)
+                : resPhoto;
+            final ev = photoData['evidence_photo'];
+            if (ev is Map && (ev['photo_uuid'] ?? '').toString().isNotEmpty) {
+              payload['evidence_photo_uuid'] = ev['photo_uuid'].toString();
+            }
+          }
+        }
+
+        await httpClient.post(
+          item.endpoint,
+          idempotencyKey: item.idempotencyKey,
+          body: payload,
+        );
+        await _localDb.deletePendingStaffAction(item.idempotencyKey);
+        changed = true;
+      } on LanNetworkException {
+        await _localDb.markPendingStaffActionStatus(
+          item.idempotencyKey,
+          'pending',
+          incrementRetry: true,
+        );
+        break;
+      } on LanApiException catch (e) {
+        await _localDb.markPendingStaffActionStatus(
+          item.idempotencyKey,
+          'failed',
+          errorMessage: e.message,
+          incrementRetry: true,
+        );
+        changed = true;
+      } catch (e) {
+        await _localDb.markPendingStaffActionStatus(
+          item.idempotencyKey,
+          'failed',
+          errorMessage: e.toString(),
+          incrementRetry: true,
+        );
+        changed = true;
+      }
+    }
+
+    _pendingStaffActions = await _localDb.loadPendingStaffActions();
+    if (changed) {
+      await refreshAccountabilitySummary(silent: true);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> retryFailedStaffAction(String idempotencyKey) async {
+    await _localDb.markPendingStaffActionStatus(idempotencyKey, 'pending', errorMessage: null);
+    _pendingStaffActions = await _localDb.loadPendingStaffActions();
+    notifyListeners();
+    await reconcilePendingStaffActions();
+  }
+
+  Future<void> dismissFailedStaffAction(String idempotencyKey) async {
+    await _localDb.deletePendingStaffAction(idempotencyKey);
+    _pendingStaffActions = await _localDb.loadPendingStaffActions();
+    notifyListeners();
+  }
+
 }

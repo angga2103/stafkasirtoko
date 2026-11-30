@@ -17,6 +17,10 @@ class StaffPaymentDialog extends StatefulWidget {
 
 class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
   final _paidCtrl = TextEditingController();
+  final _splitCashCtrl = TextEditingController(text: '0');
+  final _splitQrisCtrl = TextEditingController(text: '0');
+  final _splitTransferCtrl = TextEditingController(text: '0');
+  final _splitKasbonCtrl = TextEditingController(text: '0');
   final _noteCtrl = TextEditingController();
   final _paidFocusNode = FocusNode();
 
@@ -49,8 +53,59 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
   void dispose() {
     _paidFocusNode.dispose();
     _paidCtrl.dispose();
+    _splitCashCtrl.dispose();
+    _splitQrisCtrl.dispose();
+    _splitTransferCtrl.dispose();
+    _splitKasbonCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
+  }
+
+  double _parseNum(TextEditingController c) {
+    final cleaned = c.text.replaceAll(RegExp(r'[^0-9]'), '');
+    return double.tryParse(cleaned) ?? 0.0;
+  }
+
+  void _syncSplitFromInputs(StaffSessionController ctrl) {
+    final cash = _parseNum(_splitCashCtrl);
+    final qris = _parseNum(_splitQrisCtrl);
+    final transfer = _parseNum(_splitTransferCtrl);
+    final kasbon = ctrl.customerId == null ? 0.0 : _parseNum(_splitKasbonCtrl);
+    if (ctrl.customerId == null && _splitKasbonCtrl.text != '0') {
+      _splitKasbonCtrl.text = '0';
+    }
+    var tendered = _parseNum(_paidCtrl);
+    if (tendered < cash && cash > 0) {
+      tendered = cash;
+      _paidCtrl.text = cash.toStringAsFixed(0);
+    }
+    ctrl.setSplitPayment(
+      cashAmount: cash,
+      qrisAmount: qris,
+      transferAmount: transfer,
+      kasbonAmount: kasbon,
+      cashTendered: tendered,
+    );
+  }
+
+  void _resetSplitDefaults(StaffSessionController ctrl, {double? cash, double? qris, double? transfer, double? kasbon}) {
+    final due = ctrl.netPayable;
+    final c = cash ?? due;
+    final q = qris ?? 0.0;
+    final t = transfer ?? 0.0;
+    final k = ctrl.customerId == null ? 0.0 : (kasbon ?? 0.0);
+    _splitCashCtrl.text = c.toStringAsFixed(0);
+    _splitQrisCtrl.text = q.toStringAsFixed(0);
+    _splitTransferCtrl.text = t.toStringAsFixed(0);
+    _splitKasbonCtrl.text = k.toStringAsFixed(0);
+    _paidCtrl.text = c.toStringAsFixed(0);
+    ctrl.setSplitPayment(
+      cashAmount: c,
+      qrisAmount: q,
+      transferAmount: t,
+      kasbonAmount: k,
+      cashTendered: c,
+    );
   }
 
   void _applyPaymentMethod(StaffSessionController ctrl, String method) {
@@ -67,6 +122,11 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
     if (method == 'kasbon') {
       _paidCtrl.text = '0';
       ctrl.setAmountPaid(0.0);
+    } else if (method == 'campuran') {
+      final due = ctrl.netPayable;
+      final halfCash = (due / 2).floorToDouble();
+      final restQris = (due - halfCash).clamp(0.0, double.infinity);
+      _resetSplitDefaults(ctrl, cash: halfCash, qris: restQris);
     } else {
       final due = ctrl.netPayable;
       _paidCtrl.text = due.toStringAsFixed(0);
@@ -112,8 +172,25 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
     final suggestions = QuickCashHelper.suggestAmounts(netDue);
     final isTunai = ctrl.paymentMethod == 'tunai';
     final isKasbon = ctrl.paymentMethod == 'kasbon';
+    final isCampuran = ctrl.paymentMethod == 'campuran';
+    final splitSum = ctrl.splitCashAmount +
+        ctrl.splitQrisAmount +
+        ctrl.splitTransferAmount +
+        ctrl.splitKasbonAmount;
+    final splitDiff = netDue - splitSum;
+    final splitBalanced = !isCampuran || splitDiff.abs() <= 1.0;
+    final splitCashShort = isCampuran &&
+        ctrl.splitCashAmount > 0.001 &&
+        ctrl.amountPaid + 0.01 < ctrl.splitCashAmount;
+    final splitNeedsCust =
+        isCampuran && (ctrl.splitKasbonAmount > 0.001 || ctrl.creditUsed > 0.001);
     final tunaiInsufficient = isTunai && netDue > 0 && ctrl.amountPaid + 0.01 < netDue;
-    final canSubmit = ctrl.canSubmitCheckout && !tunaiInsufficient && (!isKasbon || hasRegisteredCust);
+    final canSubmit = ctrl.canSubmitCheckout &&
+        !tunaiInsufficient &&
+        (!isKasbon || hasRegisteredCust) &&
+        splitBalanced &&
+        !splitCashShort &&
+        (!splitNeedsCust || hasRegisteredCust);
     final shortfall = (netDue - ctrl.amountPaid).clamp(0.0, double.infinity);
 
     return Dialog(
@@ -347,7 +424,14 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                           _useCreditBalance = false;
                           ctrl.setCreditUsed(0.0);
                           final due = ctrl.netPayable;
-                          if (ctrl.paymentMethod != 'kasbon') {
+                          if (ctrl.paymentMethod == 'campuran') {
+                            final halfCash = (due / 2).floorToDouble();
+                            _resetSplitDefaults(
+                              ctrl,
+                              cash: halfCash,
+                              qris: (due - halfCash).clamp(0.0, double.infinity),
+                            );
+                          } else if (ctrl.paymentMethod != 'kasbon') {
                             _paidCtrl.text = due.toStringAsFixed(0);
                             ctrl.setAmountPaid(due);
                           }
@@ -384,8 +468,17 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                                   enable ? (_creditBal > ctrl.grandTotal ? ctrl.grandTotal : _creditBal) : 0.0;
                               ctrl.setCreditUsed(used);
                               final due = ctrl.netPayable;
-                              _paidCtrl.text = due.toStringAsFixed(0);
-                              ctrl.setAmountPaid(due);
+                              if (ctrl.paymentMethod == 'campuran') {
+                                final halfCash = (due / 2).floorToDouble();
+                                _resetSplitDefaults(
+                                  ctrl,
+                                  cash: halfCash,
+                                  qris: (due - halfCash).clamp(0.0, double.infinity),
+                                );
+                              } else {
+                                _paidCtrl.text = due.toStringAsFixed(0);
+                                ctrl.setAmountPaid(due);
+                              }
                             });
                           },
                         ),
@@ -403,7 +496,7 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                     LayoutBuilder(
                       builder: (context, constraints) {
                         final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
-                        final singleRowFits = (constraints.maxWidth - 18) / 4 >= 64 * textScale;
+                        final singleRowFits = (constraints.maxWidth - 24) / 5 >= 58 * textScale;
                         final tunai = _methodTile(
                           ctrl: ctrl,
                           value: 'tunai',
@@ -429,8 +522,15 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                           icon: Icons.hourglass_top_rounded,
                           mutedDisabled: !hasRegisteredCust,
                         );
+                        final campuran = _methodTile(
+                          ctrl: ctrl,
+                          value: 'campuran',
+                          label: 'Campuran',
+                          icon: Icons.call_split_rounded,
+                        );
                         if (!singleRowFits) {
                           return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Row(
                                 children: [
@@ -447,6 +547,8 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                                   Expanded(child: kasbon),
                                 ],
                               ),
+                              const SizedBox(height: 8),
+                              campuran,
                             ],
                           );
                         }
@@ -459,6 +561,8 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                             Expanded(child: transfer),
                             const SizedBox(width: 6),
                             Expanded(child: kasbon),
+                            const SizedBox(width: 6),
+                            Expanded(child: campuran),
                           ],
                         );
                       },
@@ -653,6 +757,158 @@ class _StaffPaymentDialogState extends State<StaffPaymentDialog> {
                           final cleaned = v.replaceAll(RegExp(r'[^0-9]'), '');
                           ctrl.setAmountPaid(double.tryParse(cleaned) ?? 0.0);
                         },
+                      ),
+                    
+                    ] else if (isCampuran) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primaryGreenSoft.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.primaryGreen.withValues(alpha: 0.35)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text(
+                              'Rincian Pembayaran Campuran',
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                ActionChip(
+                                  label: const Text('Tunai + QRIS', style: TextStyle(fontSize: 11)),
+                                  onPressed: () {
+                                    final half = (netDue / 2).floorToDouble();
+                                    _resetSplitDefaults(
+                                      ctrl,
+                                      cash: half,
+                                      qris: (netDue - half).clamp(0.0, double.infinity),
+                                    );
+                                  },
+                                ),
+                                ActionChip(
+                                  label: const Text('Tunai + Transfer', style: TextStyle(fontSize: 11)),
+                                  onPressed: () {
+                                    final half = (netDue / 2).floorToDouble();
+                                    _resetSplitDefaults(
+                                      ctrl,
+                                      cash: half,
+                                      transfer: (netDue - half).clamp(0.0, double.infinity),
+                                    );
+                                  },
+                                ),
+                                if (hasRegisteredCust)
+                                  ActionChip(
+                                    label: const Text('DP Tunai + Kasbon', style: TextStyle(fontSize: 11)),
+                                    onPressed: () {
+                                      final half = (netDue / 2).floorToDouble();
+                                      _resetSplitDefaults(
+                                        ctrl,
+                                        cash: half,
+                                        kasbon: (netDue - half).clamp(0.0, double.infinity),
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _splitCashCtrl,
+                                    keyboardType: TextInputType.number,
+                                    decoration: AppTheme.denseInputDecoration(hintText: '0').copyWith(
+                                      labelText: 'Tunai',
+                                      prefixText: 'Rp ',
+                                    ),
+                                    onChanged: (_) => _syncSplitFromInputs(ctrl),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _splitQrisCtrl,
+                                    keyboardType: TextInputType.number,
+                                    decoration: AppTheme.denseInputDecoration(hintText: '0').copyWith(
+                                      labelText: 'QRIS',
+                                      prefixText: 'Rp ',
+                                    ),
+                                    onChanged: (_) => _syncSplitFromInputs(ctrl),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _splitTransferCtrl,
+                                    keyboardType: TextInputType.number,
+                                    decoration: AppTheme.denseInputDecoration(hintText: '0').copyWith(
+                                      labelText: 'Transfer',
+                                      prefixText: 'Rp ',
+                                    ),
+                                    onChanged: (_) => _syncSplitFromInputs(ctrl),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _splitKasbonCtrl,
+                                    enabled: hasRegisteredCust,
+                                    keyboardType: TextInputType.number,
+                                    decoration: AppTheme.denseInputDecoration(hintText: '0').copyWith(
+                                      labelText: 'Kasbon',
+                                      prefixText: 'Rp ',
+                                    ),
+                                    onChanged: (_) => _syncSplitFromInputs(ctrl),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (ctrl.splitCashAmount > 0.001) ...[
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _paidCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: AppTheme.denseInputDecoration(hintText: '0').copyWith(
+                                  labelText: 'Uang Tunai Diterima (Untuk Kembalian)',
+                                  prefixText: 'Rp ',
+                                ),
+                                onChanged: (_) => _syncSplitFromInputs(ctrl),
+                              ),
+                              if (ctrl.changeAmount > 0)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    'Kembalian Tunai: ${CurrencyHelper.format(ctrl.changeAmount)}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: AppTheme.primaryGreen,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                            const SizedBox(height: 8),
+                            Text(
+                              splitBalanced
+                                  ? 'Rincian campuran pas (${CurrencyHelper.format(splitSum)}) — hanya Tunai neto (${CurrencyHelper.format(ctrl.splitCashAmount)}) yang masuk kas tunai.'
+                                  : 'Total rincian ${CurrencyHelper.format(splitSum)} belum sama dengan tagihan ${CurrencyHelper.format(netDue)} (selisih ${CurrencyHelper.format(splitDiff.abs())}).',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: splitBalanced ? AppTheme.primaryGreen : AppTheme.accentRed,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
 

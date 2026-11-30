@@ -128,7 +128,7 @@ class _StaffReceiptDialogState extends State<StaffReceiptDialog> {
               ),
               Text('Kasir   : ${r.cashierName} (${r.terminalId})', style: const TextStyle(fontSize: 12)),
               Text('Pelanggan: ${r.customerName}', style: const TextStyle(fontSize: 12)),
-              Text('Metode  : ${r.paymentMethod.toUpperCase()}', style: const TextStyle(fontSize: 12)),
+              Text('Metode  : ${r.paymentMethod == 'campuran' ? 'CAMPURAN' : r.paymentMethod.toUpperCase()}', style: const TextStyle(fontSize: 12)),
               const Divider(height: 16),
               ...r.items.map((it) {
                 if (it.isPromoBonus) {
@@ -186,7 +186,16 @@ class _StaffReceiptDialogState extends State<StaffReceiptDialog> {
               if (r.taxAmount > 0) _kv('Pajak', CurrencyHelper.format(r.taxAmount)),
               _kv('TOTAL', CurrencyHelper.format(r.grandTotal), bold: true),
               if (r.creditUsed > 0) _kv('Saldo Kredit', '- ${CurrencyHelper.format(r.creditUsed)}'),
-              _kv('Dibayar', CurrencyHelper.format(r.amountPaid)),
+              if (r.paymentMethod == 'campuran') ...[
+                if (r.cashAmount > 0.001) _kv(' - Tunai (Net)', CurrencyHelper.format(r.cashAmount)),
+                if (r.qrisAmount > 0.001) _kv(' - QRIS', CurrencyHelper.format(r.qrisAmount)),
+                if (r.transferAmount > 0.001) _kv(' - Transfer', CurrencyHelper.format(r.transferAmount)),
+                if (r.kasbonAmount > 0.001) _kv(' - Kasbon', CurrencyHelper.format(r.kasbonAmount)),
+              ],
+              _kv(
+                r.paymentMethod == 'campuran' ? 'Tunai Diterima' : 'Dibayar',
+                CurrencyHelper.format(r.amountPaid),
+              ),
               if (r.changeAmount > 0) _kv('Kembalian', CurrencyHelper.format(r.changeAmount)),
               const SizedBox(height: 12),
               Center(

@@ -587,7 +587,9 @@ class _StaffPosScreenState extends State<StaffPosScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: shift != null && shift.isOpen ? 0.16 : 0.25),
+              color: Colors.white.withValues(
+                alpha: (shift != null && shift.isOpen) || ctrl.hasOpenAccountabilitySession ? 0.16 : 0.25,
+              ),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: Colors.white30, width: 0.8),
             ),
@@ -595,13 +597,17 @@ class _StaffPosScreenState extends State<StaffPosScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  shift != null && shift.isOpen ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+                  (shift != null && shift.isOpen) || ctrl.hasOpenAccountabilitySession
+                      ? Icons.lock_open_rounded
+                      : Icons.lock_outline_rounded,
                   size: 13,
                   color: Colors.white,
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  shift != null && shift.isOpen ? 'Shift' : 'Tutup',
+                  (shift != null && shift.isOpen)
+                      ? 'Shift'
+                      : (ctrl.hasOpenAccountabilitySession ? 'Kas' : 'Tutup'),
                   style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
                 ),
               ],
@@ -772,7 +778,7 @@ class _StaffPosScreenState extends State<StaffPosScreen> {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Shift kasir masih tutup. Ketuk untuk membuka shift sebelum transaksi.',
+                  'Shift laci & sesi kasir pribadi masih tutup. Ketuk untuk membuka sebelum transaksi.',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: AppTheme.accentOrange,

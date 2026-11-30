@@ -218,6 +218,59 @@ class _MemoryStaffDb implements StaffLocalDb {
 
   @override
   Future<List<StaffReceipt>> loadCachedRecentReceipts() async => List<StaffReceipt>.from(_receipts);
+
+  final Map<int, StaffAccountabilitySummary> _acctCache = {};
+  final Map<String, PendingStaffAction> _staffActions = {};
+
+  @override
+  Future<void> saveCachedAccountabilitySummary(StaffAccountabilitySummary summary) async {
+    _acctCache[summary.cashierId] = summary;
+  }
+
+  @override
+  Future<StaffAccountabilitySummary?> loadCachedAccountabilitySummary(int cashierId) async =>
+      _acctCache[cashierId];
+
+  @override
+  Future<void> enqueuePendingStaffAction(PendingStaffAction action) async {
+    _staffActions[action.idempotencyKey] = action;
+  }
+
+  @override
+  Future<List<PendingStaffAction>> loadPendingStaffActions() async =>
+      _staffActions.values.toList();
+
+  @override
+  Future<void> markPendingStaffActionStatus(
+    String key,
+    String status, {
+    String? errorMessage,
+    bool incrementRetry = false,
+  }) async {
+    final cur = _staffActions[key];
+    if (cur == null) return;
+    _staffActions[key] = PendingStaffAction(
+      idempotencyKey: cur.idempotencyKey,
+      actionType: cur.actionType,
+      endpoint: cur.endpoint,
+      payloadJson: cur.payloadJson,
+      photoUuid: cur.photoUuid,
+      photoLocalPath: cur.photoLocalPath,
+      photoSha256: cur.photoSha256,
+      linkedType: cur.linkedType,
+      accountabilitySessionId: cur.accountabilitySessionId,
+      status: status,
+      retryCount: incrementRetry ? cur.retryCount + 1 : cur.retryCount,
+      errorMessage: errorMessage,
+      createdAt: cur.createdAt,
+    );
+  }
+
+  @override
+  Future<void> deletePendingStaffAction(String key) async {
+    _staffActions.remove(key);
+  }
+
 }
 
 class _OverflowHttpClient extends LanHttpClient {
